@@ -131,101 +131,140 @@
       </div>
       <div class="popup" id="authPopup">
         <h3>Authentication</h3>
-        <input type="text" id="username" placeholder="Username">
+        <input type="text" id="username" maxlength="80" placeholder="Username (for new accounts)">
+        <input type="email" id="email" placeholder="Email">
         <input type="password" id="password" placeholder="Password">
         <div class="button" onclick="signIn()">Sign In</div>
         <div class="button" onclick="signUp()">Sign Up</div>
       </div>
+      <p id="status" role="status"></p>
       <div class="button" onclick="goBack()">⬅ Back</div>
     </div>
   </div>
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/9.6.1/firebase-app.js";
-    import { getFirestore, collection, addDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/9.6.1/firebase-firestore.js";
+    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, updateProfile, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/9.6.1/firebase-auth.js";
+    import { getFirestore, collection, addDoc, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/9.6.1/firebase-firestore.js";
     import { firebaseConfig } from "./config.js";
 
     const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
     const db = getFirestore(app);
 
     const windowDiv = document.getElementById("window");
     const welcome = document.getElementById("welcome");
     const authPopup = document.getElementById("authPopup");
-
-    setTimeout(() => {
-      welcome.style.display = "none";
-      authPopup.style.display = "block";
-      loadMessages(false);
-    }, 2000);
+    const status = document.getElementById("status");
 
     let currentUser = null;
 
     async function signUp() {
-      const user = document.getElementById("username").value.trim();
-      const pass = document.getElementById("password").value.trim();
-      if(user && pass) {
-        // Check if username already exists
-        const q = query(collection(db, "users"), where("user","==",user));
-        const snapshot = await getDocs(q);
-        if(!snapshot.empty) {
-          alert("Username already exists. Choose another.");
-          return;
-        }
-        await addDoc(collection(db, "users"), { user, pass });
-        alert("Account created. Please sign in.");
-      } else {
-        alert("Enter username and password.");
+      const username = document.getElementById("username").value.trim();
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      if (!username || !email || !password) {
+        status.textContent = "Enter a username, email, and password.";
+        return;
+      }
+
+      try {
+        const credential = await createUserWithEmailAndPassword(auth, email, password);
+        await updateProfile(credential.user, { displayName: username });
+        await credential.user.getIdToken(true);
+        status.textContent = "Account created.";
+      } catch (error) {
+        showError(error);
       }
     }
 
     async function signIn() {
-      const user = document.getElementById("username").value.trim();
-      const pass = document.getElementById("password").value.trim();
-      if(user && pass) {
-        const q = query(collection(db, "users"), where("user","==",user), where("pass","==",pass));
-        const snapshot = await getDocs(q);
-        if(!snapshot.empty) {
-          currentUser = user;
-          authPopup.style.display = "none";
-          loadMessages(true);
-        } else {
-          alert("Invalid credentials.");
-        }
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      if (!email || !password) {
+        status.textContent = "Enter your email and password.";
+        return;
+      }
+
+      try {
+        await signInWithEmailAndPassword(auth, email, password);
+      } catch (error) {
+        showError(error);
       }
     }
 
-    async function loadMessages(loggedIn) {
-      const querySnapshot = await getDocs(collection(db, "forumPosts"));
-      windowDiv.innerHTML = "";
-      querySnapshot.forEach((doc) => {
-        const data = doc.data();
-        const colorClass = assignColor(data.user);
-        windowDiv.innerHTML += `<div class="message ${colorClass}"><strong>@${data.user}:</strong> ${data.text}</div>`;
-      });
-      if(loggedIn) {
-        windowDiv.innerHTML += `
-          <input type="text" id="newMsg" placeholder="Type a message...">
-          <div class="button" onclick="postMessage()">Post</div>
-        `;
-      } else {
-        windowDiv.innerHTML += `<p style="color:#ff0044;">Log in or sign up to post.</p>`;
+    async function loadMessages() {
+      try {
+        const querySnapshot = await getDocs(collection(db, "forumPosts"));
+        windowDiv.replaceChildren();
+        querySnapshot.forEach((post) => {
+          const data = post.data();
+          const message = document.createElement("div");
+          message.className = `message ${assignColor(data.user || "")}`;
+          const author = document.createElement("strong");
+          author.textContent = `@${data.user || "Anonymous"}: `;
+          message.append(author, document.createTextNode(data.text || ""));
+          windowDiv.appendChild(message);
+        });
+
+        if (currentUser) {
+          const input = document.createElement("input");
+          input.type = "text";
+          input.id = "newMsg";
+          input.maxLength = 1000;
+          input.placeholder = "Type a message...";
+          const button = document.createElement("div");
+          button.className = "button";
+          button.textContent = "Post";
+          button.addEventListener("click", postMessage);
+          windowDiv.append(input, button);
+          const signOutButton = document.createElement("div");
+          signOutButton.className = "button";
+          signOutButton.textContent = "Sign Out";
+          signOutButton.addEventListener("click", async () => {
+            try {
+              await signOut(auth);
+            } catch (error) {
+              showError(error);
+            }
+          });
+          windowDiv.appendChild(signOutButton);
+        } else {
+          const prompt = document.createElement("p");
+          prompt.style.color = "#ff0044";
+          prompt.textContent = "Log in or sign up to post.";
+          windowDiv.appendChild(prompt);
+        }
+      } catch (error) {
+        showError(error);
       }
     }
 
     async function postMessage() {
-      const text = document.getElementById("newMsg").value.trim();
-      if(text && currentUser) {
-        await addDoc(collection(db, "forumPosts"), { user: currentUser, text });
-        document.getElementById("newMsg").value = "";
-        loadMessages(true);
+      const input = document.getElementById("newMsg");
+      const text = input.value.trim();
+      if (!text || !currentUser || !currentUser.displayName) return;
+
+      try {
+        await addDoc(collection(db, "forumPosts"), {
+          uid: currentUser.uid,
+          user: currentUser.displayName,
+          text,
+          createdAt: serverTimestamp()
+        });
+        input.value = "";
+        await loadMessages();
+      } catch (error) {
+        showError(error);
       }
     }
 
     function assignColor(user) {
       const colors = ["user1","user2","user3","user4"];
       const index = Math.abs(hashCode(user)) % colors.length;
+      return colors[index];
     }
-    
+
     function hashCode(str) {
       let hash = 0;
       for (let i = 0; i < str.length; i++) {
@@ -233,6 +272,19 @@
       }
       return hash;
     }
+
+    function showError(error) {
+      console.error(error);
+      status.textContent = error.message || "Something went wrong. Please try again.";
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+      currentUser = user;
+      welcome.style.display = "none";
+      authPopup.style.display = user ? "none" : "block";
+      status.textContent = "";
+      await loadMessages();
+    });
 
     // Back button
     window.goBack = function() { 
@@ -242,7 +294,6 @@
     // Expose functions globally
     window.signIn = signIn;
     window.signUp = signUp;
-    window.postMessage = postMessage;
   </script>
 </body>
 </html>
